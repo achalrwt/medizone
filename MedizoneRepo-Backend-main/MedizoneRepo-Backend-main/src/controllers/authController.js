@@ -1,9 +1,170 @@
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const { createClient } = require("@supabase/supabase-js");
 const supabase = require("../config/supabaseClient");
 const sendEmail = require("../../mailer"); // If you don't have this, remove email logic
 
 require("dotenv").config();
+
+const createAuthClient = () =>
+  createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY, {
+    auth: {
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      persistSession: false,
+    },
+  });
+
+const createSignupProfile = async (authUser) => {
+  const { data: existingUser, error: existingUserError } = await supabase
+    .from("users")
+    .select("id, role")
+    .eq("id", authUser.id)
+    .maybeSingle();
+
+  if (existingUserError) throw existingUserError;
+  if (existingUser) return existingUser;
+
+  const { name, role, city } = authUser.user_metadata || {};
+  if (!name || !city || !["master", "manufacturer"].includes(role)) {
+    throw new Error("Signup profile information is missing or invalid.");
+  }
+
+  const profile = {
+    id: authUser.id,
+    name,
+    email: authUser.email,
+    password: null,
+    role,
+    city,
+    isAuthorized: true,
+  };
+
+  const { data: newUser, error: userError } = await supabase
+    .from("users")
+    .insert([profile])
+    .select("id, name, email, role, city")
+    .single();
+
+  if (userError) throw userError;
+
+  const roleTable = role === "manufacturer" ? "manufacturers" : "masters";
+  const roleProfile =
+    role === "manufacturer"
+      ? { name, email: authUser.email, user_id: authUser.id, city }
+      : { name, email: authUser.email, user_id: authUser.id, password: null };
+  const { error: roleError } = await supabase.from(roleTable).insert([roleProfile]);
+
+  if (roleError) {
+    const { error: rollbackError } = await supabase.from("users").delete().eq("id", authUser.id);
+    if (rollbackError) {
+      console.error("Signup profile rollback failed:", rollbackError);
+    }
+    throw roleError;
+  }
+
+  return newUser;
+};
+
+exports.sendSignupOtp = async (req, res) => {
+  const { name, email, password, role, city } = req.body || {};
+  const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  const normalizedName = typeof name === "string" ? name.trim() : "";
+  const normalizedCity = typeof city === "string" ? city.trim() : "";
+
+  if (!normalizedName || !normalizedEmail || !password || !role || !normalizedCity) {
+    return res.status(400).json({ message: "All fields are required." });
+  }
+  if (typeof password !== "string" || password.length < 6) {
+    return res.status(400).json({ message: "Password must be at least 6 characters." });
+  }
+  if (!["master", "manufacturer"].includes(role)) {
+    return res.status(400).json({ message: "Invalid role." });
+  }
+
+  try {
+    if (role === "master") {
+      const { data: masters, error: masterError } = await supabase
+        .from("users")
+        .select("id")
+        .eq("role", "master")
+        .limit(1);
+      if (masterError) throw masterError;
+      if (masters.length > 0) {
+        return res.status(400).json({ message: "Master already registered." });
+      }
+    }
+
+    const authClient = createAuthClient();
+    const clientUrl = (process.env.CLIENT_URL || "http://localhost:3000").replace(/\/+$/, "");
+    const { data, error } = await authClient.auth.signUp({
+      email: normalizedEmail,
+      password,
+      options: {
+        data: { name: normalizedName, role, city: normalizedCity },
+        emailRedirectTo: `${clientUrl}/auth/callback`,
+      },
+    });
+
+    if (error) {
+      return res.status(400).json({ message: error.message || "Could not send signup verification." });
+    }
+    if (!data.user) {
+      return res.status(502).json({ message: "Supabase did not return a signup user." });
+    }
+    if (data.user.identities && data.user.identities.length === 0) {
+      return res.status(409).json({ message: "An account with this email already exists." });
+    }
+
+    if (data.session) {
+      await createSignupProfile(data.user);
+      return res.status(201).json({
+        message: "Account created successfully.",
+        requiresOtp: false,
+      });
+    }
+
+    return res.status(200).json({
+      message: "Check your email for a verification code or link.",
+      requiresOtp: true,
+    });
+  } catch (error) {
+    console.error("Signup OTP send error:", error);
+    return res.status(500).json({ message: "Could not send signup verification." });
+  }
+};
+
+exports.verifySignupOtp = async (req, res) => {
+  const { email, otp } = req.body || {};
+  const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  const token = typeof otp === "string" ? otp.trim() : "";
+
+  if (!normalizedEmail || !/^\d{6}$/.test(token)) {
+    return res.status(400).json({ message: "A valid email and 6-digit OTP are required." });
+  }
+
+  try {
+    const authClient = createAuthClient();
+    const { data, error } = await authClient.auth.verifyOtp({
+      email: normalizedEmail,
+      token,
+      type: "signup",
+    });
+
+    if (error) {
+      return res.status(400).json({ message: error.message || "OTP verification failed." });
+    }
+    if (!data.user) {
+      return res.status(502).json({ message: "Supabase did not return a verified user." });
+    }
+
+    await createSignupProfile(data.user);
+    return res.status(201).json({ message: "Account created successfully." });
+  } catch (error) {
+    console.error("Signup OTP verification error:", error);
+    return res.status(500).json({ message: "Signup profile creation failed." });
+  }
+};
 
 exports.register = async (req, res) => {
   const { name, email, password, role, city } = req.body;
@@ -54,8 +215,8 @@ exports.register = async (req, res) => {
       email,
       password: hashedPassword,
       role,
-      
-      isAuthorized: role === "manufacturer" ? false : true,
+      city,
+      isAuthorized: true,
     },
   ])
   .select()
@@ -250,9 +411,7 @@ exports.loginUser = async (req, res) => {
 
     const userData = userDataList[0];
 
-    if (userData.role === "manufacturer" && !userData.isAuthorized) {
-      return res.status(403).json({ message: "Awaiting approval from admin." });
-    }
+    // master-approval gate disabled: manufacturers can login immediately
 
   return res.status(200).json({
   message: "Login successful",
@@ -394,7 +553,7 @@ exports.updatePassword = async (req, res) => {
     if (fetchError) throw fetchError;
     if (!user) return res.status(404).json({ message: "User not found." });
 
-    const isMatch = await bcrypt.compare(currentPassword, user.password);
+    const isMatch = await bcrypt.compare(currentPassword, user.password || "");
     if (!isMatch) return res.status(401).json({ message: "Incorrect current password." });
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
@@ -408,7 +567,86 @@ exports.updatePassword = async (req, res) => {
 
     res.status(200).json({ message: "Password updated successfully." });
   } catch (error) {
-    console.error("🔥 Password Update Error:", error.message);
+    console.error("Password Update Error:", error.message);
     res.status(500).json({ message: "Internal server error." });
+  }
+};
+
+exports.completeProfile = async (req, res) => {
+  const { name, role, city } = req.body;
+  const authUser = req.user;
+
+  if (!name || !role || !city) {
+    return res.status(400).json({ message: "Name, role and city are required." });
+  }
+  if (!["master", "manufacturer"].includes(role)) {
+    return res.status(400).json({ message: "Invalid role." });
+  }
+
+  try {
+    const { data: existingUser } = await supabase
+      .from("users")
+      .select("id, role, isAuthorized")
+      .eq("id", authUser.id)
+      .maybeSingle();
+
+    if (existingUser) {
+      return res.status(200).json({ message: "Profile already exists.", user: existingUser });
+    }
+
+    if (role === "master") {
+      const { data: existingMasters, error: masterCheckError } = await supabase
+        .from("users")
+        .select("id")
+        .eq("role", "master");
+      if (masterCheckError) throw masterCheckError;
+      if (existingMasters && existingMasters.length > 0) {
+        return res.status(400).json({ message: "Master already registered." });
+      }
+    }
+
+    const { data: newUser, error: userError } = await supabase
+      .from("users")
+      .insert([
+        {
+          id: authUser.id,
+          name,
+          email: authUser.email,
+          password: null,
+          role,
+          city,
+          isAuthorized: role === "manufacturer" ? false : true,
+        },
+      ])
+      .select()
+      .single();
+
+    if (userError) {
+      console.error("Profile user insert failed:", userError);
+      return res.status(500).json({ message: "Profile creation failed." });
+    }
+
+    if (role === "manufacturer") {
+      const { error: mfError } = await supabase.from("manufacturers").insert([
+        { name, email: authUser.email, user_id: authUser.id, city },
+      ]);
+      if (mfError) {
+        console.error("Manufacturer insert error:", mfError);
+        return res.status(500).json({ message: "Failed to register manufacturer." });
+      }
+    } else if (role === "master") {
+      const { error: masterError } = await supabase.from("masters").insert([
+        { name, email: authUser.email, user_id: authUser.id, password: null },
+      ]);
+      if (masterError) {
+        console.error("Master insert error:", masterError);
+        return res.status(500).json({ message: "Failed to register master." });
+      }
+    }
+
+    return res.status(201).json({ message: "Profile completed successfully", user: newUser });
+  } catch (error) {
+    console.error("Complete profile error:", error);
+    return res.status(500).json({ message: "Profile completion failed." });
   }
 };

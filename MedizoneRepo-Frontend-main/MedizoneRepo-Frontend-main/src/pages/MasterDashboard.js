@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
-import { createClient } from '@supabase/supabase-js';
+import { supabase } from "../supabaseClient";
 import {
   FaBars,
   FaChartPie,
@@ -29,16 +29,11 @@ import {
 } from "react-icons/fa";
 import { FaStarHalfAlt, FaRegStar } from 'react-icons/fa';
 import logo from "../images/new_medizon.png";
-import "../styles/MasterDashboard.css";
 import { useNavigate } from "react-router-dom";
 import ReactPlayer from "react-player";
 import { jsPDF } from "jspdf";
 import autoTable from 'jspdf-autotable';
 import Chart from 'chart.js/auto';
-
-const SUPABASE_URL = 'https://jxpcqexllpimzdadmnjc.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp4cGNxZXhsbHBpbXpkYWRtbmpjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTM1MTQwNTgsImV4cCI6MjA2OTA5MDA1OH0.bjC08-OrFZWN2vw1RAxIK8ba-XQmwqXNwQwPLxGG6fo';
-const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const MasterDashboard = () => {
 

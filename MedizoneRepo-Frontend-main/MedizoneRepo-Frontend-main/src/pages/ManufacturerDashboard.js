@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { createClient } from '@supabase/supabase-js';
+import { supabase } from "../supabaseClient";
 import axios from "axios";
 import {
   FaBars, FaChartPie, FaBox, FaSignOutAlt, FaTruck,
@@ -11,19 +11,10 @@ import {
 import { FaExchangeAlt } from 'react-icons/fa';
 
 import logo from "../images/new_medizon.png";
-import "../styles/ManufacturerDashboard.css";
 import { jsPDF } from "jspdf";
 import autoTable from 'jspdf-autotable';
 
-const SUPABASE_URL = 'https://jxpcqexllpimzdadmnjc.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp4cGNxZXhsbHBpbXpkYWRtbmpjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTM1MTQwNTgsImV4cCI6MjA2OTA5MDA1OH0.bjC08-OrFZWN2vw1RAxIK8ba-XQmwqXNwQwPLxGG6fo';
-const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
 const ManufacturerDashboard = () => {
-//   const supabase = createClient(
-//   "https://jxpcqexllpimzdadmnjc.supabase.co", // your Supabase URL
-//   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp4cGNxZXhsbHBpbXpkYWRtbmpjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTM1MTQwNTgsImV4cCI6MjA2OTA5MDA1OH0.bjC08-OrFZWN2vw1RAxIK8ba-XQmwqXNwQwPLxGG6fo" // 🟡 Replace with your public anon key (not service key!)
-// );
 
 const [showImageModal, setShowImageModal] = useState(false);
 const [currentImageUrl, setCurrentImageUrl] = useState('');
